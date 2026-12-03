@@ -14,16 +14,12 @@ kacchiOS is a simple, bare-metal operating system built from scratch for educati
 
 - ✅ **Multiboot-compliant bootloader** - Boots via GRUB/QEMU
 - ✅ **Serial I/O driver** (COM1) - Communication via serial port
-- ✅ **Null process** - Single process that reads and echoes input
+- ✅ **Heap and stack allocation** - First-fit allocator with splitting and coalescing
+- ✅ **Process manager** - Process table, creation, state transitions, exit and stack cleanup
+- ✅ **Preemptive scheduler** - Priority round-robin, configurable quantum and aging
+- ✅ **Inter-process communication** - Bounded per-process message queues
+- ✅ **Serial shell process** - Reads and echoes input while other processes run
 - ✅ **Basic string utilities** - Essential string operations
-- ✅ **Clean, documented code** - Easy to understand and extend
-
-### Future Extensions (Student Assignments)
-
-Students will extend kacchiOS by implementing:
-- 📝 **Memory Manager**
-- 📝 **Process Manager**
-- 📝 **Scheduler**
 
 ## 🚀 Quick Start
 
@@ -60,20 +56,65 @@ You should see:
 ========================================
     kacchiOS - Minimal Baremetal OS
 ========================================
-Hello from kacchiOS!
-Running null process...
-
-kacchiOS> 
+Memory manager initialized.
+Heap self-check passed.
+Process manager initialized.
+Timer interrupt initialized.
+Heap manager ready; 100 Hz timer enabled.
+Policy: priority round-robin, 10-tick quantum, aging.
+IPC producer/consumer and serial shell are ready.
 ```
 
-Type something and press Enter - it will echo back!
+The serial shell echoes input. The demo also runs a producer/consumer pair
+over IPC and a short-lived process to exercise process termination and stack
+reclamation.
+
+## 🧠 Kernel components
+
+- `memory.c` initializes a heap after `__kernel_end` using Multiboot v1
+  `mem_upper`. `kmalloc` uses aligned first-fit allocation, splitting, and
+  coalescing; `kfree` validates and releases allocations. Process stacks use
+  the same allocator.
+- `process.c` maintains the process table and supports `READY`, `CURRENT`,
+  `BLOCKED`, and `TERMINATED` states. Returning from a process entry marks it
+  terminated; its stack is reclaimed after the scheduler has switched away.
+- `scheduler.c` uses priority-based round-robin selection. Equal effective
+  priorities are selected fairly; ready processes gain one priority level per
+  50 waiting timer ticks, up to priority 10. The default quantum is 10 ticks.
+- `interrupts.c`, `irq.S`, and `context.S` configure the PIT/PIC timer interrupt
+  and save/restore kernel execution contexts. The timer runs at 100 Hz in the
+  demo.
+- IPC uses a fixed-size, bounded queue of 8 `uint32_t` messages per process.
+  `process_receive` blocks until a message arrives; sending wakes a blocked
+  receiver.
+
+### Interfaces
+
+- Memory: `memory_init`, `kmalloc`, `kfree`, and `memory_available` in
+  `memory.h`.
+- Processes: `process_create`, `process_exit`, `process_get*`, `process_send`,
+  and `process_receive` in `process.h`.
+- Scheduling: `scheduler_set_quantum`, `scheduler_yield`, and
+  `scheduler_ticks` in `scheduler.h`.
+
+The current allocator assumes contiguous, identity-mapped RAM described by
+Multiboot v1's basic memory fields. The supplied QEMU targets use 64 MiB RAM;
+this is an educational kernel and does not yet support paging, a full
+Multiboot memory map, or user/kernel privilege separation.
 
 ## 📁 Project Structure
 
 ```
 kacchiOS/
 ├── boot.S          # Bootloader entry point (Assembly)
-├── kernel.c        # Main kernel (null process)
+├── context.S       # Kernel context switch
+├── interrupts.c    # IDT, PIC and PIT initialization
+├── interrupts.h    # IRQ initialization and interrupt-state helpers
+├── irq.S           # Timer interrupt entry/return
+├── kernel.c        # Kernel startup and demo processes
+├── memory.c/.h     # Heap and process stack allocator
+├── process.c/.h    # Process table, lifecycle and IPC
+├── scheduler.c/.h  # Timer-driven scheduler
 ├── serial.c        # Serial port driver (COM1)
 ├── serial.h        # Serial driver interface
 ├── string.c        # String utility functions
@@ -82,7 +123,7 @@ kacchiOS/
 ├── io.h            # I/O port operations
 ├── link.ld         # Linker script
 ├── Makefile        # Build system
-└── README.md       # This file
+└── Readme.md       # This file
 ```
 
 ## 🛠️ Build System

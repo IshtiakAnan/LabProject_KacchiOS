@@ -1,62 +1,172 @@
-/* kernel.c - Main kernel with null process */
+/* kernel.c - Kernel startup and serial shell process */
 #include "types.h"
+#include "interrupts.h"
+#include "memory.h"
+#include "process.h"
+#include "scheduler.h"
 #include "serial.h"
-#include "string.h"
 
 #define MAX_INPUT 128
 
-void kmain(void) {
+extern uint32_t multiboot_info_ptr;
+extern uint32_t multiboot_magic;
+
+static int32_t consumer_pid;
+
+static void print_u32(uint32_t value) {
+    char digits[10];
+    uint32_t count = 0;
+
+    if (value == 0) {
+        serial_putc('0');
+        return;
+    }
+    while (value > 0 && count < sizeof(digits)) {
+        digits[count++] = (char)('0' + value % 10U);
+        value /= 10U;
+    }
+    while (count > 0) {
+        serial_putc(digits[--count]);
+    }
+}
+
+static void shell_process(void *argument) {
     char input[MAX_INPUT];
     int pos = 0;
-    
-    /* Initialize hardware */
-    serial_init();
-    
-    /* Print welcome message */
-    serial_puts("\n");
-    serial_puts("========================================\n");
-    serial_puts("    kacchiOS - Minimal Baremetal OS\n");
-    serial_puts("========================================\n");
-    serial_puts("Hello from kacchiOS!\n");
-    serial_puts("Running null process...\n\n");
-    
-    /* Main loop - the "null process" */
-    while (1) {
+
+    (void)argument;
+    for (;;) {
         serial_puts("kacchiOS> ");
         pos = 0;
-        
-        /* Read input line */
-        while (1) {
+        for (;;) {
             char c = serial_getc();
-            
-            /* Handle Enter key */
+
             if (c == '\r' || c == '\n') {
                 input[pos] = '\0';
                 serial_puts("\n");
                 break;
-            }
-            /* Handle Backspace */
-            else if ((c == '\b' || c == 0x7F) && pos > 0) {
+            } else if ((c == '\b' || c == 0x7F) && pos > 0) {
                 pos--;
-                serial_puts("\b \b");  /* Erase character on screen */
-            }
-            /* Handle normal characters */
-            else if (c >= 32 && c < 127 && pos < MAX_INPUT - 1) {
+                serial_puts("\b \b");
+            } else if (c >= 32 && c < 127 && pos < MAX_INPUT - 1) {
                 input[pos++] = c;
-                serial_putc(c);  /* Echo character */
+                serial_putc(c);
             }
         }
-        
-        /* Echo back the input */
+
         if (pos > 0) {
             serial_puts("You typed: ");
             serial_puts(input);
             serial_puts("\n");
         }
     }
-    
-    /* Should never reach here */
+}
+
+static void producer_process(void *argument) {
+    uint32_t message = (uint32_t)(uintptr_t)argument;
+
     for (;;) {
-        __asm__ volatile ("hlt");
+        if (process_send(consumer_pid, message) == 0) {
+            message++;
+        } else {
+            scheduler_yield();
+        }
     }
+}
+
+static void consumer_process(void *argument) {
+    uint32_t message;
+    (void)argument;
+
+    for (;;) {
+        if (process_receive(&message) == 0) {
+            serial_puts("[IPC] received message ");
+            print_u32(message);
+            serial_puts("\n");
+        }
+    }
+}
+
+static void lifecycle_test_process(void *argument) {
+    (void)argument;
+    serial_puts("[process] one-shot task returning\n");
+}
+
+static void fail_stop(const char *reason) {
+    serial_puts("Kernel startup failed: ");
+    serial_puts(reason);
+    serial_puts("\n");
+    for (;;) {
+        __asm__ volatile ("cli; hlt");
+    }
+}
+
+void kmain(void) {
+    size_t available_before;
+    void *first;
+    void *second;
+    int32_t producer_pid;
+    int32_t lifecycle_pid;
+    int memory_result;
+
+    serial_init();
+    serial_puts("\n========================================\n");
+    serial_puts("    kacchiOS - Minimal Baremetal OS\n");
+    serial_puts("========================================\n");
+
+    memory_result = memory_init(multiboot_info_ptr, multiboot_magic);
+    if (memory_result != 0) {
+        serial_puts("Multiboot memory setup error ");
+        print_u32((uint32_t)(-memory_result));
+        serial_puts("\n");
+        fail_stop("Multiboot memory information is unavailable");
+    }
+    serial_puts("Memory manager initialized.\n");
+
+    available_before = memory_available();
+    first = kmalloc(32);
+    second = kmalloc(96);
+    if (kmalloc(0) != NULL || kfree((void *)(uintptr_t)0x1234U) != -1 ||
+        first == NULL || second == NULL ||
+        kfree(first) != 0 || kfree(second) != 0 ||
+        kfree(first) != -1 ||
+        memory_available() != available_before) {
+        fail_stop("heap allocation/coalescing self-check failed");
+    }
+    serial_puts("Heap self-check passed.\n");
+
+    if (process_init() != 0) {
+        fail_stop("could not initialize process table");
+    }
+    serial_puts("Process manager initialized.\n");
+    if (interrupts_init(100) != 0) {
+        fail_stop("could not initialize timer interrupts");
+    }
+    serial_puts("Timer interrupt initialized.\n");
+    if (scheduler_set_quantum(10) != 0) {
+        fail_stop("invalid scheduler time quantum");
+    }
+
+    if (process_create("serial-shell", shell_process, NULL, 3) < 0) {
+        fail_stop("could not create serial shell process");
+    }
+    consumer_pid = process_create("ipc-consumer", consumer_process, NULL, 0);
+    if (consumer_pid < 0) {
+        fail_stop("could not create IPC consumer process");
+    }
+    producer_pid = process_create("ipc-producer", producer_process, NULL, 0);
+    if (producer_pid < 0) {
+        fail_stop("could not create IPC producer process");
+    }
+    lifecycle_pid = process_create("lifecycle-test",
+                                   lifecycle_test_process, NULL, 1);
+    if (lifecycle_pid < 0) {
+        fail_stop("could not create lifecycle test process");
+    }
+
+    serial_puts("Heap manager ready; 100 Hz timer enabled.\n");
+    serial_puts("Policy: priority round-robin, 10-tick quantum, aging.\n");
+    serial_puts("IPC producer/consumer and serial shell are ready.\n\n");
+    scheduler_start();
+    fail_stop("scheduler returned unexpectedly");
 }

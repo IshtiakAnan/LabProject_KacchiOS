@@ -1,6 +1,7 @@
 /* serial.c - Serial port driver (COM1) */
 #include "serial.h"
 #include "io.h"
+#include "interrupts.h"
 
 #define COM1 0x3F8   /* I/O port base address for COM1 */
 
@@ -45,9 +46,11 @@ void serial_putc(char c) {
 }
 
 void serial_puts(const char* str) {
+    uint32_t flags = irq_save();
     while (*str) {
         serial_putc(*str++);
     }
+    irq_restore(flags);
 }
 
 static int serial_received(void) {
