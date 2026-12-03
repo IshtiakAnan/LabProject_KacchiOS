@@ -86,8 +86,9 @@ static void consumer_process(void *arg) {
     }
 }
 
-static void lifecycle_test_process(void *argument) {
-    (void)argument;
+// short-lived task that verifies returning from entry triggers process_exit
+static void lifecycle_test_process(void *arg) {
+    (void)arg;
     serial_puts("[process] one-shot task returning\n");
 }
 
