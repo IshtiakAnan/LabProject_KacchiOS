@@ -62,28 +62,27 @@ static void shell_process(void *argument) {
     }
 }
 
-static void producer_process(void *argument) {
-    uint32_t message = (uint32_t)(uintptr_t)argument;
-
-    for (;;) {
-        if (process_send(consumer_pid, message) == 0) {
-            message++;
-        } else {
+// producer: sends 0,1,2.. to consumer, yields if consumer queue is full
+static void producer_process(void *arg) {
+    uint32_t val = (uint32_t)(uintptr_t)arg;
+    while (1) {
+        if (process_send(consumer_pid, val) == 0)
+            val++;
+        else
             scheduler_yield();
-        }
     }
 }
 
-static void consumer_process(void *argument) {
-    uint32_t message;
-    (void)argument;
-
-    for (;;) {
-        if (process_receive(&message) == 0) {
-            serial_puts("[IPC] received message ");
-            print_u32(message);
-            serial_puts("\n");
-        }
+// consumer: waits for a msg and prints it
+static void consumer_process(void *arg) {
+    uint32_t data;
+    (void)arg;
+    while (1) {
+        if (process_receive(&data) != 0)
+            continue;
+        serial_puts("[IPC] received message ");
+        print_u32(data);
+        serial_puts("\n");
     }
 }
 
