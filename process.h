@@ -8,12 +8,13 @@
 #define PROCESS_IPC_CAPACITY  8
 #define PROCESS_MAX_PRIORITY  10U
 
+// states of a process
 typedef enum {
-    PROCESS_UNUSED = 0,
-    PROCESS_READY,
-    PROCESS_CURRENT,
-    PROCESS_BLOCKED,
-    PROCESS_TERMINATED
+    PROCESS_UNUSED = 0,     // free slot
+    PROCESS_READY = 1,      // waiting for cpu
+    PROCESS_CURRENT = 2,    // running now
+    PROCESS_BLOCKED = 3,    // waiting for a msg
+    PROCESS_TERMINATED = 4  // done, stack freed later
 } process_state_t;
 
 typedef void (*process_entry_t)(void *);

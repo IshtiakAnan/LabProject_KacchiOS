@@ -108,54 +108,59 @@ int process_create(const char *name, process_entry_t entry, void *argument,
     return process->pid;
 }
 
+// helper functions
+
 process_t *process_current(void) {
     return current_process;
 }
 
+// find process by pid, skip unused slots
 process_t *process_get(int32_t pid) {
-    uint32_t i;
-    for (i = 0; i < PROCESS_MAX_PROCESSES; i++) {
-        if (processes[i].pid == pid &&
-            processes[i].state != PROCESS_UNUSED) {
-            return &processes[i];
-        }
+    uint32_t idx;
+    for (idx = 0; idx < PROCESS_MAX_PROCESSES; idx++) {
+        process_t *p = &processes[idx];
+        if (p->state != PROCESS_UNUSED && p->pid == pid)
+            return p;
     }
     return NULL;
 }
 
 process_state_t process_get_state(int32_t pid) {
-    process_t *process = process_get(pid);
-    return process == NULL ? PROCESS_UNUSED : process->state;
+    process_t *p = process_get(pid);
+    if (p == NULL) return PROCESS_UNUSED;
+    return p->state;
 }
 
 process_entry_t process_get_entry(int32_t pid) {
-    process_t *process = process_get(pid);
-    return process == NULL ? NULL : process->entry;
+    process_t *p = process_get(pid);
+    if (p == NULL) return NULL;
+    return p->entry;
 }
 
 void *process_get_argument(int32_t pid) {
-    process_t *process = process_get(pid);
-    return process == NULL ? NULL : process->argument;
+    process_t *p = process_get(pid);
+    if (p == NULL) return NULL;
+    return p->argument;
 }
 
 const char *process_get_name(int32_t pid) {
-    process_t *process = process_get(pid);
-    return process == NULL ? NULL : process->name;
+    process_t *p = process_get(pid);
+    if (p == NULL) return NULL;
+    return p->name;
 }
 
-process_t *process_at(uint32_t index) {
-    if (index >= PROCESS_MAX_PROCESSES) {
-        return NULL;
-    }
-    return &processes[index];
+// get pcb by slot no. (used by scheduler)
+process_t *process_at(uint32_t slot) {
+    if (slot >= PROCESS_MAX_PROCESSES) return NULL;
+    return &processes[slot];
 }
 
 uint32_t process_table_size(void) {
     return PROCESS_MAX_PROCESSES;
 }
 
-void process_set_current(process_t *process) {
-    current_process = process;
+void process_set_current(process_t *p) {
+    current_process = p;
 }
 
 void process_reap_terminated(void) {
@@ -206,58 +211,66 @@ void process_exit(void) {
     }
 }
 
-int process_send(int32_t destination_pid, uint32_t message) {
-    process_t *destination;
-    uint32_t flags = irq_save();
+// ---- IPC ----
+// every process has a circular queue of 8 msgs
+// irq is off while we change the queue, so timer cant switch in between
 
-    destination = process_get(destination_pid);
-    if (destination == NULL || destination->state == PROCESS_TERMINATED ||
-        destination->entry == process_idle ||
-        destination->message_count >= PROCESS_IPC_CAPACITY) {
-        irq_restore(flags);
+int process_send(int32_t to_pid, uint32_t msg) {
+    process_t *rcv;
+    uint32_t pos;
+    uint32_t old_flags = irq_save();
+
+    rcv = process_get(to_pid);
+    // cant send if no such process, its dead or idle, or queue is full
+    if (rcv == NULL || rcv->state == PROCESS_TERMINATED ||
+        rcv->entry == process_idle ||
+        rcv->message_count >= PROCESS_IPC_CAPACITY) {
+        irq_restore(old_flags);
         return -1;
     }
 
-    destination->messages[(destination->message_head +
-                           destination->message_count) %
-                          PROCESS_IPC_CAPACITY] = message;
-    destination->message_count++;
-    if (destination->state == PROCESS_BLOCKED) {
-        destination->state = PROCESS_READY;
-    }
-    irq_restore(flags);
+    // add msg at the end of queue
+    pos = (rcv->message_head + rcv->message_count) % PROCESS_IPC_CAPACITY;
+    rcv->messages[pos] = msg;
+    rcv->message_count++;
+
+    // receiver was waiting for a msg, wake it up
+    if (rcv->state == PROCESS_BLOCKED)
+        rcv->state = PROCESS_READY;
+
+    irq_restore(old_flags);
     return 0;
 }
 
-int process_receive(uint32_t *message) {
-    process_t *process;
-    uint32_t flags;
+int process_receive(uint32_t *out) {
+    process_t *cur;
+    uint32_t old_flags;
 
-    if (message == NULL) {
+    if (out == NULL) return -1;
+
+    old_flags = irq_save();
+    cur = process_current();
+    if (cur == NULL || cur->entry == process_idle) {  // idle should never wait
+        irq_restore(old_flags);
         return -1;
     }
 
-    flags = irq_save();
-    process = process_current();
-    if (process == NULL || process->entry == process_idle) {
-        irq_restore(flags);
-        return -1;
-    }
-
-    while (process->message_count == 0) {
-        process->state = PROCESS_BLOCKED;
+    // no msg yet: block and let others run, check again after wake up
+    while (cur->message_count == 0) {
+        cur->state = PROCESS_BLOCKED;
         scheduler_reschedule();
-        process = process_current();
-        if (process == NULL || process->state != PROCESS_CURRENT) {
-            irq_restore(flags);
+        cur = process_current();  // we come back here after send() wakes us
+        if (cur == NULL || cur->state != PROCESS_CURRENT) {
+            irq_restore(old_flags);
             return -1;
         }
     }
 
-    *message = process->messages[process->message_head];
-    process->message_head =
-        (uint8_t)((process->message_head + 1U) % PROCESS_IPC_CAPACITY);
-    process->message_count--;
-    irq_restore(flags);
+    // take the oldest msg and move head forward
+    *out = cur->messages[cur->message_head];
+    cur->message_head = (uint8_t)((cur->message_head + 1U) % PROCESS_IPC_CAPACITY);
+    cur->message_count--;
+
+    irq_restore(old_flags);
     return 0;
 }
