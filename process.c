@@ -3,109 +3,120 @@
 #include "memory.h"
 #include "scheduler.h"
 
+// static process table and active PCB pointer
 static process_t processes[PROCESS_MAX_PROCESSES];
 static process_t *current_process;
 static int32_t next_pid = 1;
 
-static void copy_name(char *destination, const char *source) {
-    uint32_t i = 0;
-    if (source == NULL) {
-        destination[0] = '\0';
+// copy up to 15 chars into the PCB name buffer
+static void copy_name(char *dst, const char *src) {
+    uint32_t len = 0;
+
+    if (src == NULL) {
+        dst[0] = '\0';
         return;
     }
-    while (source[i] != '\0' && i < 15U) {
-        destination[i] = source[i];
-        i++;
+
+    while (src[len] != '\0' && len < 15U) {
+        dst[len] = src[len];
+        len++;
     }
-    destination[i] = '\0';
+    dst[len] = '\0';
 }
 
+// find a free slot or a terminated PCB whose stack was already reaped
 static int32_t find_slot(void) {
-    uint32_t i;
-    for (i = 0; i < PROCESS_MAX_PROCESSES; i++) {
-        if (processes[i].state == PROCESS_UNUSED ||
-            (processes[i].state == PROCESS_TERMINATED &&
-             processes[i].stack_base == NULL)) {
-            return (int32_t)i;
+    uint32_t slot;
+
+    for (slot = 0; slot < PROCESS_MAX_PROCESSES; slot++) {
+        process_t *p = &processes[slot];
+        if (p->state == PROCESS_UNUSED ||
+            (p->state == PROCESS_TERMINATED && p->stack_base == NULL)) {
+            return (int32_t)slot;
         }
     }
     return -1;
 }
 
+// clear all PCB slots and spawn the fallback idle process
 int process_init(void) {
-    uint32_t flags = irq_save();
-    uint32_t i;
+    uint32_t irq_flags = irq_save();
+    uint32_t idx;
 
     current_process = NULL;
     next_pid = 1;
-    for (i = 0; i < PROCESS_MAX_PROCESSES; i++) {
-        processes[i].pid = -1;
-        processes[i].state = PROCESS_UNUSED;
-        processes[i].name[0] = '\0';
-        processes[i].entry = NULL;
-        processes[i].argument = NULL;
-        processes[i].stack_base = NULL;
-        processes[i].saved_stack = NULL;
-        processes[i].base_priority = 0;
-        processes[i].waiting_ticks = 0;
-        processes[i].message_head = 0;
-        processes[i].message_count = 0;
-    }
-    irq_restore(flags);
 
-    if (process_create("idle", process_idle, NULL, 0) < 0) {
-        return -1;
+    for (idx = 0; idx < PROCESS_MAX_PROCESSES; idx++) {
+        process_t *p = &processes[idx];
+        p->pid = -1;
+        p->state = PROCESS_UNUSED;
+        p->name[0] = '\0';
+        p->entry = NULL;
+        p->argument = NULL;
+        p->stack_base = NULL;
+        p->saved_stack = NULL;
+        p->base_priority = 0;
+        p->waiting_ticks = 0;
+        p->message_head = 0;
+        p->message_count = 0;
     }
+    irq_restore(irq_flags);
+
+    if (process_create("idle", process_idle, NULL, 0) < 0)
+        return -1;
+
     return 0;
 }
 
-int process_create(const char *name, process_entry_t entry, void *argument,
-                   uint32_t priority) {
-    process_t *process;
-    uint32_t *stack;
-    uint32_t *sp;
-    int32_t slot;
-    uint32_t flags;
+int process_create(const char *proc_name, process_entry_t entry_fn,
+                   void *arg, uint32_t prio) {
+    process_t *proc;
+    uint32_t *stack_mem;
+    uint32_t *top_sp;
+    int32_t slot_idx;
+    uint32_t irq_flags;
 
-    if (entry == NULL || priority > PROCESS_MAX_PRIORITY) {
+    if (entry_fn == NULL || prio > PROCESS_MAX_PRIORITY)
+        return -1;
+
+    // allocate 16 KB stack before disabling interrupts
+    stack_mem = (uint32_t *)kmalloc(PROCESS_STACK_SIZE);
+    if (stack_mem == NULL)
+        return -1;
+
+    irq_flags = irq_save();
+    slot_idx = find_slot();
+    if (slot_idx < 0) {
+        irq_restore(irq_flags);
+        kfree(stack_mem);
         return -1;
     }
 
-    stack = (uint32_t *)kmalloc(PROCESS_STACK_SIZE);
-    if (stack == NULL) {
-        return -1;
-    }
+    proc = &processes[slot_idx];
+    proc->pid = next_pid++;
+    proc->state = PROCESS_READY;
+    copy_name(proc->name, proc_name);
+    proc->entry = entry_fn;
+    proc->argument = arg;
+    proc->stack_base = stack_mem;
+    proc->base_priority = prio;
+    proc->waiting_ticks = 0;
+    proc->message_head = 0;
+    proc->message_count = 0;
 
-    flags = irq_save();
-    slot = find_slot();
-    if (slot < 0) {
-        irq_restore(flags);
-        kfree(stack);
-        return -1;
-    }
+    // x86 stack grows downward; align top to 16 bytes and build initial frame
+    // matching arch_context_switch: edi, esi, ebx, ebp, eflags, return addr
+    top_sp = (uint32_t *)(((uintptr_t)stack_mem + PROCESS_STACK_SIZE) & ~0xFU);
+    *--top_sp = (uint32_t)(uintptr_t)process_bootstrap;
+    *--top_sp = 0x00000002U;  // eflags with IF=0 until bootstrap runs sti
+    *--top_sp = 0;            // ebp
+    *--top_sp = 0;            // ebx
+    *--top_sp = 0;            // esi
+    *--top_sp = 0;            // edi
+    proc->saved_stack = top_sp;
 
-    process = &processes[slot];
-    process->pid = next_pid++;
-    process->state = PROCESS_READY;
-    copy_name(process->name, name);
-    process->entry = entry;
-    process->argument = argument;
-    process->stack_base = stack;
-    process->base_priority = priority;
-    process->waiting_ticks = 0;
-    process->message_head = 0;
-    process->message_count = 0;
-
-    sp = (uint32_t *)(((uintptr_t)stack + PROCESS_STACK_SIZE) & ~0xFU);
-    *--sp = (uint32_t)(uintptr_t)process_bootstrap;
-    *--sp = 0x00000002U;
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
-    *--sp = 0;
-    process->saved_stack = sp;
-    irq_restore(flags);
-    return process->pid;
+    irq_restore(irq_flags);
+    return proc->pid;
 }
 
 // helper functions
@@ -163,50 +174,60 @@ void process_set_current(process_t *p) {
     current_process = p;
 }
 
+// free stacks of exited processes safely from a different execution context
 void process_reap_terminated(void) {
-    uint32_t i;
-    uint32_t flags = irq_save();
-    for (i = 0; i < PROCESS_MAX_PROCESSES; i++) {
-        process_t *process = &processes[i];
-        if (process->state == PROCESS_TERMINATED &&
-            process->stack_base != NULL && process != current_process) {
-            kfree(process->stack_base);
-            process->stack_base = NULL;
-            process->saved_stack = NULL;
+    uint32_t idx;
+    uint32_t irq_flags = irq_save();
+
+    for (idx = 0; idx < PROCESS_MAX_PROCESSES; idx++) {
+        process_t *p = &processes[idx];
+        if (p->state == PROCESS_TERMINATED &&
+            p->stack_base != NULL &&
+            p != current_process) {
+            kfree(p->stack_base);
+            p->stack_base = NULL;
+            p->saved_stack = NULL;
         }
     }
-    irq_restore(flags);
+    irq_restore(irq_flags);
 }
 
+// entry wrapper for newly scheduled processes
 void process_bootstrap(void) {
-    process_t *process;
+    process_t *cur;
+
     __asm__ volatile ("sti" : : : "memory");
     process_reap_terminated();
-    process = process_current();
-    if (process != NULL && process->entry != NULL) {
-        process->entry(process->argument);
-    }
+
+    cur = process_current();
+    if (cur != NULL && cur->entry != NULL)
+        cur->entry(cur->argument);
+
+    // ensure returning from entry cleanly terminates the process
     process_exit();
 }
 
-void process_idle(void *argument) {
-    (void)argument;
-    for (;;) {
+void process_idle(void *arg) {
+    (void)arg;
+    while (1) {
         __asm__ volatile ("sti; hlt" : : : "memory");
     }
 }
 
 void process_exit(void) {
-    process_t *process = process_current();
-    if (process == NULL || process->entry == process_idle) {
-        for (;;) {
+    process_t *cur = process_current();
+
+    // idle must never exit
+    if (cur == NULL || cur->entry == process_idle) {
+        while (1) {
             __asm__ volatile ("cli; hlt");
         }
     }
 
-    process->state = PROCESS_TERMINATED;
+    cur->state = PROCESS_TERMINATED;
     scheduler_reschedule();
-    for (;;) {
+
+    while (1) {
         __asm__ volatile ("cli; hlt");
     }
 }
