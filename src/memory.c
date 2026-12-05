@@ -227,3 +227,36 @@ size_t memory_available(void) {
     irq_restore(saved_flags);
     return total_free;
 }
+
+int memory_get_stats(memory_stats_t *stats) {
+    heap_block_t *blk;
+    uint32_t saved_flags;
+
+    if (stats == NULL || first_block == NULL) {
+        return -1;
+    }
+
+    stats->total_bytes = (size_t)(heap_end_addr - heap_start_addr);
+    stats->used_bytes = 0;
+    stats->free_bytes = 0;
+    stats->total_blocks = 0;
+    stats->free_blocks = 0;
+
+    saved_flags = irq_save();
+    for (blk = first_block; blk != NULL; blk = blk->next) {
+        if (blk->magic != BLOCK_MAGIC) {
+            irq_restore(saved_flags);
+            return -1;
+        }
+        stats->total_blocks++;
+        if (blk->is_free) {
+            stats->free_bytes += blk->data_size;
+            stats->free_blocks++;
+        } else {
+            stats->used_bytes += blk->data_size;
+        }
+    }
+
+    irq_restore(saved_flags);
+    return 0;
+}
