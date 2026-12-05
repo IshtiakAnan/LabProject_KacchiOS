@@ -102,9 +102,9 @@ static void fail_stop(const char *reason) {
 }
 
 void kmain(void) {
-    size_t available_before;
-    void *first;
-    void *second;
+    size_t free_before;
+    void *test_blk_a;
+    void *test_blk_b;
     int32_t producer_pid;
     int32_t lifecycle_pid;
     int memory_result;
@@ -123,15 +123,24 @@ void kmain(void) {
     }
     serial_puts("Memory manager initialized.\n");
 
-    available_before = memory_available();
-    first = kmalloc(32);
-    second = kmalloc(96);
-    if (kmalloc(0) != NULL || kfree((void *)(uintptr_t)0x1234U) != -1 ||
-        first == NULL || second == NULL ||
-        kfree(first) != 0 || kfree(second) != 0 ||
-        kfree(first) != -1 ||
-        memory_available() != available_before) {
-        fail_stop("heap allocation/coalescing self-check failed");
+    /* Verify allocation guards, deallocation, double-free rejection, and coalescing */
+    free_before = memory_available();
+    if (kmalloc(0) != NULL || kfree((void *)(uintptr_t)0x1234U) != -1) {
+        fail_stop("heap guard self-check failed");
+    }
+
+    test_blk_a = kmalloc(32);
+    test_blk_b = kmalloc(96);
+    if (test_blk_a == NULL || test_blk_b == NULL) {
+        fail_stop("heap allocation self-check failed");
+    }
+
+    if (kfree(test_blk_a) != 0 || kfree(test_blk_b) != 0 || kfree(test_blk_a) != -1) {
+        fail_stop("heap free/double-free self-check failed");
+    }
+
+    if (memory_available() != free_before) {
+        fail_stop("heap coalescing self-check failed");
     }
     serial_puts("Heap self-check passed.\n");
 

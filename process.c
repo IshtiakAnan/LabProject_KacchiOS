@@ -174,22 +174,23 @@ void process_set_current(process_t *p) {
     current_process = p;
 }
 
-// free stacks of exited processes safely from a different execution context
+// Reclaim stacks of terminated processes once we are running on a different stack
 void process_reap_terminated(void) {
-    uint32_t idx;
-    uint32_t irq_flags = irq_save();
+    uint32_t slot;
+    uint32_t saved_flags = irq_save();
 
-    for (idx = 0; idx < PROCESS_MAX_PROCESSES; idx++) {
-        process_t *p = &processes[idx];
-        if (p->state == PROCESS_TERMINATED &&
-            p->stack_base != NULL &&
-            p != current_process) {
-            kfree(p->stack_base);
-            p->stack_base = NULL;
-            p->saved_stack = NULL;
+    for (slot = 0; slot < PROCESS_MAX_PROCESSES; slot++) {
+        process_t *proc = &processes[slot];
+        if (proc->state == PROCESS_TERMINATED &&
+            proc->stack_base != NULL &&
+            proc != current_process) {
+            kfree(proc->stack_base);
+            // Clear pointers to prevent double-free and allow find_slot() to reuse the PCB
+            proc->stack_base = NULL;
+            proc->saved_stack = NULL;
         }
     }
-    irq_restore(irq_flags);
+    irq_restore(saved_flags);
 }
 
 // entry wrapper for newly scheduled processes
