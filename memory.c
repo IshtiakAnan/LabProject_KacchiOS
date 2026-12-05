@@ -156,62 +156,74 @@ void *kmalloc(size_t bytes_needed) {
     return NULL;
 }
 
-int kfree(void *ptr) {
-    heap_block_t *current;
-    heap_block_t *prev = NULL;
-    uint32_t irq_flags;
+/* Verify an address sits inside the usable heap region and is 16-byte aligned */
+static int valid_heap_address(uintptr_t addr) {
+    uintptr_t min_payload = heap_start_addr + sizeof(heap_block_t);
 
+    if (addr < min_payload || addr >= heap_end_addr) {
+        return 0;
+    }
+    return (addr & (ALIGN_BYTES - 1U)) == 0;
+}
+
+int kfree(void *ptr) {
+    heap_block_t *target;
+    heap_block_t *prev_blk = NULL;
+    uint32_t saved_flags;
+
+    /* Standard C behavior: freeing NULL is a harmless no-op */
     if (ptr == NULL) {
         return 0;
     }
 
-    /* Reject pointers outside the heap or not 16-byte aligned */
-    if ((uintptr_t)ptr < heap_start_addr + sizeof(heap_block_t) ||
-        (uintptr_t)ptr >= heap_end_addr ||
-        ((uintptr_t)ptr & (ALIGN_BYTES - 1U)) != 0) {
+    if (!valid_heap_address((uintptr_t)ptr)) {
         return -1;
     }
 
-    irq_flags = irq_save();
+    /* Mask timer interrupts while scanning and relinking the heap list */
+    saved_flags = irq_save();
 
-    for (current = first_block; current != NULL; current = current->next) {
-        if ((void *)(current + 1) == ptr) {
+    target = first_block;
+    while (target != NULL) {
+        if ((void *)(target + 1) == ptr) {
             break;
         }
-        prev = current;
+        prev_blk = target;
+        target = target->next;
     }
 
-    if (current == NULL || current->magic != BLOCK_MAGIC || current->is_free) {
-        irq_restore(irq_flags);
+    /* Reject pointers not matching an active, intact, allocated block */
+    if (target == NULL || target->magic != BLOCK_MAGIC || target->is_free) {
+        irq_restore(saved_flags);
         return -1;
     }
 
-    current->is_free = 1;
+    target->is_free = 1;
 
-    /* Coalesce with adjacent free blocks to prevent fragmentation */
-    merge_with_next(current);
-    if (prev != NULL && prev->magic == BLOCK_MAGIC && prev->is_free) {
-        merge_with_next(prev);
+    /* Merge right first so a left merge absorbs the combined chunk at once */
+    merge_with_next(target);
+    if (prev_blk != NULL && prev_blk->magic == BLOCK_MAGIC && prev_blk->is_free) {
+        merge_with_next(prev_blk);
     }
 
-    irq_restore(irq_flags);
+    irq_restore(saved_flags);
     return 0;
 }
 
 size_t memory_available(void) {
-    heap_block_t *current;
-    size_t free_bytes = 0;
-    uint32_t irq_flags = irq_save();
+    heap_block_t *blk;
+    size_t total_free = 0;
+    uint32_t saved_flags = irq_save();
 
-    for (current = first_block; current != NULL; current = current->next) {
-        if (current->magic != BLOCK_MAGIC) {
+    for (blk = first_block; blk != NULL; blk = blk->next) {
+        if (blk->magic != BLOCK_MAGIC) {
             break;
         }
-        if (current->is_free) {
-            free_bytes += current->data_size;
+        if (blk->is_free) {
+            total_free += blk->data_size;
         }
     }
 
-    irq_restore(irq_flags);
-    return free_bytes;
+    irq_restore(saved_flags);
+    return total_free;
 }
