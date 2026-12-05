@@ -18,7 +18,7 @@ kacchiOS is a simple, bare-metal operating system built from scratch for educati
 - ✅ **Process manager** - Process table, creation, state transitions, exit and stack cleanup
 - ✅ **Preemptive scheduler** - Priority round-robin, configurable quantum and aging
 - ✅ **Inter-process communication** - Bounded per-process message queues
-- ✅ **Serial shell process** - Reads and echoes input while other processes run
+- ✅ **Serial shell process** - Interactive command shell (`ps`, `mem`, `memtest`, `ipc`, `schedtest`, `bg`, `kill`, `quantum`, `ticks`)
 - ✅ **Basic string utilities** - Essential string operations
 
 ## 🚀 Quick Start
@@ -40,8 +40,8 @@ brew install qemu i686-elf-gcc
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/kacchiOS.git
-cd kacchiOS
+git clone https://github.com/IshtiakAnan/LabProject_KacchiOS.git
+cd LabProject_KacchiOS/src
 
 # Build the OS
 make clean
@@ -62,12 +62,20 @@ Process manager initialized.
 Timer interrupt initialized.
 Heap manager ready; 100 Hz timer enabled.
 Policy: priority round-robin, 10-tick quantum, aging.
-IPC producer/consumer and serial shell are ready.
+Running startup lifecycle + IPC demo...
+
+[demo] lifecycle-test (pid=3) running and returning
+[IPC] producer sent 4 messages
+[IPC] received message 0
+[IPC] received message 1
+[IPC] received message 2
+[IPC] received message 3
+Boot demo complete. Type 'help' for commands.
+
+kacchiOS>
 ```
 
-The serial shell echoes input. The demo also runs a producer/consumer pair
-over IPC and a short-lived process to exercise process termination and stack
-reclamation.
+After the finite startup demo finishes, the interactive serial shell exposes commands (`help`, `ps`, `mem`, `memtest`, `ipc [n]`, `schedtest`, `bg [prio]`, `kill <pid>`, `quantum [ticks]`, `ticks`) to inspect and test memory management, process lifecycle, scheduling, aging, and IPC.
 
 ## 🧠 Kernel components
 
@@ -90,12 +98,12 @@ reclamation.
 
 ### Interfaces
 
-- Memory: `memory_init`, `kmalloc`, `kfree`, and `memory_available` in
-  `memory.h`.
-- Processes: `process_create`, `process_exit`, `process_get*`, `process_send`,
-  and `process_receive` in `process.h`.
-- Scheduling: `scheduler_set_quantum`, `scheduler_yield`, and
-  `scheduler_ticks` in `scheduler.h`.
+- Memory: `memory_init`, `kmalloc`, `kfree`, `memory_available`, and
+  `memory_get_stats` in `memory.h`.
+- Processes: `process_create`, `process_exit`, `process_kill`, `process_get*`,
+  `process_state_name`, `process_send`, and `process_receive` in `process.h`.
+- Scheduling: `scheduler_set_quantum`, `scheduler_get_quantum`,
+  `scheduler_yield`, and `scheduler_ticks` in `scheduler.h`.
 
 The current allocator assumes contiguous, identity-mapped RAM described by
 Multiboot v1's basic memory fields. The supplied QEMU targets use 64 MiB RAM;
@@ -106,24 +114,25 @@ Multiboot memory map, or user/kernel privilege separation.
 
 ```
 kacchiOS/
-├── boot.S          # Bootloader entry point (Assembly)
-├── context.S       # Kernel context switch
-├── interrupts.c    # IDT, PIC and PIT initialization
-├── interrupts.h    # IRQ initialization and interrupt-state helpers
-├── irq.S           # Timer interrupt entry/return
-├── kernel.c        # Kernel startup and demo processes
-├── memory.c/.h     # Heap and process stack allocator
-├── process.c/.h    # Process table, lifecycle and IPC
-├── scheduler.c/.h  # Timer-driven scheduler
-├── serial.c        # Serial port driver (COM1)
-├── serial.h        # Serial driver interface
-├── string.c        # String utility functions
-├── string.h        # String utility interface
-├── types.h         # Basic type definitions
-├── io.h            # I/O port operations
-├── link.ld         # Linker script
-├── Makefile        # Build system
-└── Readme.md       # This file
+├── src/
+│   ├── boot.S          # Bootloader entry point (Assembly)
+│   ├── context.S       # Kernel context switch
+│   ├── interrupts.c    # IDT, PIC and PIT initialization
+│   ├── interrupts.h    # IRQ initialization and interrupt-state helpers
+│   ├── irq.S           # Timer interrupt entry/return
+│   ├── kernel.c        # Kernel startup, boot demo, and interactive shell
+│   ├── memory.c/.h     # Heap and process stack allocator
+│   ├── process.c/.h    # Process table, lifecycle and IPC
+│   ├── scheduler.c/.h  # Timer-driven scheduler
+│   ├── serial.c/.h     # Serial port driver (COM1)
+│   ├── string.c/.h     # String utility functions
+│   ├── types.h         # Basic type definitions
+│   ├── io.h            # I/O port operations
+│   ├── link.ld         # Linker script
+│   └── Makefile        # Build system
+├── docs/               # Project documentation (Checklist.pdf, Project_Report.pdf, Individual_Contribution.pdf)
+├── video/              # Demo video (Demo_Video.mp4)
+└── README.md           # This file
 ```
 
 ## 🛠️ Build System

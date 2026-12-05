@@ -79,6 +79,9 @@ int process_create(const char *proc_name, process_entry_t entry_fn,
     if (entry_fn == NULL || prio > PROCESS_MAX_PRIORITY)
         return -1;
 
+    // Reclaim exited stacks before allocating a new stack and PCB slot
+    process_reap_terminated();
+
     // allocate 16 KB stack before disabling interrupts
     stack_mem = (uint32_t *)kmalloc(PROCESS_STACK_SIZE);
     if (stack_mem == NULL)
@@ -140,6 +143,17 @@ process_state_t process_get_state(int32_t pid) {
     process_t *p = process_get(pid);
     if (p == NULL) return PROCESS_UNUSED;
     return p->state;
+}
+
+const char *process_state_name(process_state_t state) {
+    switch (state) {
+        case PROCESS_UNUSED:     return "UNUSED";
+        case PROCESS_READY:      return "READY";
+        case PROCESS_CURRENT:    return "CURRENT";
+        case PROCESS_BLOCKED:    return "BLOCKED";
+        case PROCESS_TERMINATED: return "TERMINATED";
+        default:                 return "UNKNOWN";
+    }
 }
 
 process_entry_t process_get_entry(int32_t pid) {
@@ -231,6 +245,28 @@ void process_exit(void) {
     while (1) {
         __asm__ volatile ("cli; hlt");
     }
+}
+
+int process_kill(int32_t pid) {
+    uint32_t saved_flags = irq_save();
+    process_t *target = process_get(pid);
+
+    if (target == NULL || target == current_process ||
+        target->entry == process_idle ||
+        target->state == PROCESS_UNUSED ||
+        target->state == PROCESS_TERMINATED) {
+        irq_restore(saved_flags);
+        return -1;
+    }
+
+    target->state = PROCESS_TERMINATED;
+    if (target->stack_base != NULL) {
+        kfree(target->stack_base);
+        target->stack_base = NULL;
+        target->saved_stack = NULL;
+    }
+    irq_restore(saved_flags);
+    return 0;
 }
 
 // ---- IPC ----

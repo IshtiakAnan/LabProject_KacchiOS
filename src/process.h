@@ -44,11 +44,13 @@ int process_init(void);
 int process_create(const char *proc_name, process_entry_t entry_fn,
                    void *arg, uint32_t prio);
 void process_exit(void);
+int process_kill(int32_t pid);
 int process_send(int32_t destination_pid, uint32_t message);
 int process_receive(uint32_t *message);
 process_t *process_current(void);
 process_t *process_get(int32_t pid);
 process_state_t process_get_state(int32_t pid);
+const char *process_state_name(process_state_t state);
 process_entry_t process_get_entry(int32_t pid);
 void *process_get_argument(int32_t pid);
 const char *process_get_name(int32_t pid);
